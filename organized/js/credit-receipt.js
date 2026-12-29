@@ -21,7 +21,7 @@ const CreditReceipt = (() => {
     const subtotalValue=invoice.subtotal ?? sale?.sale_subtotal;
     const subtotal=amount(subtotalValue==null || subtotalValue==='' ? total-tax : subtotalValue);
     const paid=Math.min(total,sum(payments.map(payment=>payment.amount)));
-    return {invoice,sale,payments,total,tax,subtotal,paid,pending:amount(total-paid),items:getInvoiceItems(invoice)};
+    return {invoice,sale,payments,total,tax,subtotal,paid,settled:isDocumentPaid(invoice.payment_status || sale?.payment_status,total,paid),pending:amount(total-paid),items:getInvoiceItems(invoice)};
   }
   const unique = values => [...new Set(values.filter(Boolean).map(String))];
   function invoiceModels(invoices,paidReceipt=false,options={}) {
@@ -30,7 +30,7 @@ const CreditReceipt = (() => {
       const latest=payments.at(-1),pending=sum(details.map(detail=>detail.pending));
       const total=sum(details.map(detail=>detail.total));
       return {
-        kind:paidReceipt && pending<=.005?'paid':'invoices',client:group[0].client_name || details[0].sale?.client_name || 'Cliente',
+        kind:paidReceipt && details.every(detail=>detail.settled)?'paid':'invoices',settled:details.every(detail=>detail.settled),client:group[0].client_name || details[0].sale?.client_name || 'Cliente',
         plate:unique(details.map(detail=>detail.invoice.vehicle_plate || detail.sale?.vehicle_plate)).join(' / '),details,
         subtotal:sum(details.map(detail=>detail.subtotal)),tax:sum(details.map(detail=>detail.tax)),total,
         paid:sum(details.map(detail=>detail.paid)),pending,
@@ -72,7 +72,7 @@ const CreditReceipt = (() => {
       const models=invoiceModels([detail.invoice || saleInvoice(detail.sale)],true,{
         received:payment.amount,date:payment.date,method:getPaymentMethodLabel(payment),route:getPaymentRouteLabel(payment)
       });
-      if(models[0]?.pending===0)return models;
+      if(models[0]?.kind==='paid')return models;
     }
     return paymentModels([payment]);
   }
@@ -187,7 +187,7 @@ const CreditReceipt = (() => {
       if(!paid)row('Abonado:',fmt.currency(model.paid),{kind:'wallet'});
       else if(model.received<model.total)row('Abonado anteriormente:',fmt.currency(amount(model.total-model.received)));
       row('Falta por pagar:',fmt.currency(model.pending),{bold:true,kind:'check'});divider();
-      heading(paid?'DEUDA LIQUIDADA COMPLETAMENTE':model.pending<=.005?'ESTADO: PAGADO':model.paid>0?'ESTADO: PAGO PARCIAL':'ESTADO: PENDIENTE');
+      heading(paid?'DEUDA LIQUIDADA COMPLETAMENTE':model.settled?'ESTADO: PAGADO':model.paid>0?'ESTADO: PAGO PARCIAL':'ESTADO: PENDIENTE');
       if(paid){divider();signature('CONFORMIDAD DEL CLIENTE',
         'Confirmo el pago total de las facturas detalladas en este comprobante, quedando únicamente estas liquidadas y sin saldo pendiente.','Firma del cliente',true);}
     }

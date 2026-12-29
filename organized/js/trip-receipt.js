@@ -7,10 +7,10 @@ const TripReceipt = (() => {
     const total = Math.max(0, toFiniteNumber(trip.trip_amount, 0));
     const paid = Math.min(total, Math.max(0, toFiniteNumber(trip.amount_paid, 0)));
     const pending = Math.max(0, total - paid);
-    return { total, paid, pending, status: pending <= .005 ? 'PAGADO' : paid > 0 ? 'PAGO PARCIAL' : 'PENDIENTE' };
+    return { total, paid, pending, status: isDocumentPaid(trip.payment_status, total, paid) ? 'PAGADO' : paid > 0 ? 'PAGO PARCIAL' : 'PENDIENTE' };
   };
 
-  function layout(trip, width, measure) {
+  function layout(trip, width, measure, payment = null) {
     const scale = width / 80, margin = 3, left = margin, right = width - margin;
     const usable = right - left, blocks = [], font = 4.1 * scale;
     const text = (value, x, y, size = font, bold = false, align = 'left', color = '#000') =>
@@ -100,7 +100,11 @@ const TripReceipt = (() => {
     if (amounts.paid > 0) {
       row('wallet','Abonado:',fmt.currency(amounts.paid));
       row('wallet','Pendiente:',fmt.currency(amounts.pending),true);
-      const paymentInfo = summarizeDirectTripPaymentInfo([trip]);
+      const paymentInfo = payment ? {
+        date: fmt.dateTime(payment.date), method: getPaymentMethodLabel(payment.method),
+        channel: getPaymentRouteValue(payment.notes) || 'No especificado'
+      } : summarizeDirectTripPaymentInfo([trip]);
+      if (payment) row('wallet', 'Pago recibido:', fmt.currency(payment.amount), true);
       divider();
       section('wallet','INFORMACIÓN DEL PAGO',
         'Fecha del pago:\n' + paymentInfo.date + '\nMétodo: ' + paymentInfo.method + '\nPor dónde fue: ' + paymentInfo.channel);
@@ -123,16 +127,16 @@ const TripReceipt = (() => {
     return { blocks,width,margin };
   }
 
-  const builder = trip => (width,measure) => layout(trip,width,measure);
+  const builder = (trip, payment) => (width,measure) => layout(trip,width,measure,payment);
   return {
     isThermal,money,
-    pdf: (trips,mode) => {
+    pdf: (trips,mode,payment = null) => {
       if (!isThermal(mode)) throw new Error('Este diseño requiere impresión térmica');
       const records = Array.isArray(trips) ? trips : [trips];
       const reference = records.length === 1 ? records[0].invoice_number || 'factura' : 'seleccion';
       const filename = 'viaje_directo_' + String(reference).replace(/[^a-z0-9_-]/gi,'_') + '_' + (mode === 'thermal_58' ? '58mm' : '80mm') + '.pdf';
-      return SaleInvoice.thermalDocument.pdfBatch(records.map(builder),mode,filename);
+      return SaleInvoice.thermalDocument.pdfBatch(records.map(trip => builder(trip, payment)),mode,filename);
     },
-    bluetoothBytes: trip => SaleInvoice.thermalDocument.bluetoothBytes(builder(trip))
+    bluetoothBytes: (trip,payment) => SaleInvoice.thermalDocument.bluetoothBytes(builder(trip,payment))
   };
 })();

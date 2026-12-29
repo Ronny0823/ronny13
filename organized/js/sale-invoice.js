@@ -39,12 +39,13 @@ const SaleInvoice = (() => {
     });
     const paid = credit ? snapshot.paidAmount : toFiniteNumber(invoice.sale_total, 0);
     const remaining = credit ? snapshot.pendingAmount : 0;
+    const settled = isDocumentPaid(invoice.payment_status || sale?.payment_status, snapshot.saleTotal, paid);
     const status = credit
-      ? remaining <= .01 ? 'PAGO COMPLETADO' : paid > 0 ? 'ABONO PARCIAL - PENDIENTE' : 'PAGO A CRÉDITO - PENDIENTE'
+      ? settled ? 'PAGO COMPLETADO' : paid > 0 ? 'ABONO PARCIAL - PENDIENTE' : 'PAGO A CRÉDITO - PENDIENTE'
       : 'PAGO DE CONTADO';
     return {
       invoice, credit, paid, remaining, status,
-      thanks: credit && remaining > .01 ? 'GRACIAS POR SU COMPRA A CRÉDITO' : 'GRACIAS POR SU PAGO',
+      thanks: credit && !settled ? 'GRACIAS POR SU COMPRA A CRÉDITO' : 'GRACIAS POR SU PAGO',
       items: getInvoiceItems(invoice),
       note: getInvoiceNote(invoice),
       subtotal: invoice.subtotal == null || invoice.subtotal === ""

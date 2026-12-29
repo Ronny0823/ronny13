@@ -6146,6 +6146,14 @@ try{return await this.flushing}catch(error){console.warn('Sincronizacion por reg
         });
     }
 
+    function isDocumentPaid(status, total, paid) {
+      const markedPaid = ['pagada', 'pagado'].includes(String(status || '').toLowerCase());
+      const totalCents = Math.round(Math.max(0, toFiniteNumber(total, 0)) * 100);
+      const paidCents = Math.round(Math.max(0, toFiniteNumber(paid, 0)) * 100);
+      // Un importe sin precio no constituye evidencia de que se haya cobrado.
+      return totalCents === 0 ? markedPaid : paidCents >= totalCents;
+    }
+
     function getCreditSalePaymentSnapshot(sale, payments = getRecords('payment')) {
       const saleTotal = toFiniteNumber(sale?.sale_total, 0);
       const paidFromPayments = payments
@@ -11814,7 +11822,7 @@ try{return await this.flushing}catch(error){console.warn('Sincronizacion por reg
         const paid = sale ? payments
           .filter(payment => payment.sale_id === sale.__backendId)
           .reduce((paymentSum, payment) => paymentSum + (payment.amount || 0), 0) : 0;
-        return invoice.payment_status === 'pagada' || paid >= (sale?.sale_total || invoice.sale_total || 0);
+        return isDocumentPaid(invoice.payment_status || sale?.payment_status, sale?.sale_total ?? invoice.sale_total, paid);
       }).length;
       const consolidatedStatus = asPaidReceipt ? 'PAGO COMPLETO' : (paidInvoices === invoices.length ? 'Facturas pagadas' : 'Facturas seleccionadas');
       writeText(invoices.length + ' factura(s) - ' + consolidatedStatus, margin);
@@ -14200,7 +14208,7 @@ try{return await this.flushing}catch(error){console.warn('Sincronizacion por reg
     const total = Math.max(0, Number(trip.trip_amount) || 0);
     const paid = Math.min(total, Math.max(0, Number(trip.amount_paid) || 0));
     const pending = Math.max(0, total - paid);
-    const status = pending <= 0 ? 'PAGADA' : paid > 0 ? 'PAGO PARCIAL' : 'PENDIENTE';
+    const status = isDocumentPaid(trip.payment_status, total, paid) ? 'PAGADA' : paid > 0 ? 'PAGO PARCIAL' : 'PENDIENTE';
 
     rows.push(h.thickLine);
     rows.push('\x1bE\x01' + String(trip.invoice_number || 'SIN FACTURA') + '\x1bE\x00');
@@ -14217,7 +14225,7 @@ try{return await this.flushing}catch(error){console.warn('Sincronizacion por reg
   rows.push(h.item('TOTAL FACTURADO:', fmt.currency(totals.total)));
   rows.push(h.item('TOTAL PAGADO:', fmt.currency(totals.paid)));
   rows.push(...h.totalBlock('TOTAL POR PAGAR', fmt.currency(totals.pending)));
-  rows.push(...BluetoothPrinter.thermalFooter(totals.pending > 0 ? 'ESTADO DE CUENTA' : 'CUENTA SALDADA'));
+  rows.push(...BluetoothPrinter.thermalFooter(trips.every(trip => isDocumentPaid(trip.payment_status, trip.trip_amount, trip.amount_paid)) ? 'CUENTA SALDADA' : 'ESTADO DE CUENTA'));
   return rows.filter(Boolean).join('\n');
 }
 
@@ -14281,8 +14289,8 @@ try{return await this.flushing}catch(error){console.warn('Sincronizacion por reg
     const total = Math.max(0, Number(trip.trip_amount) || 0);
     const paid = Math.min(total, Math.max(0, Number(trip.amount_paid) || 0));
     const pending = Math.max(0, total - paid);
-    const status = pending <= 0 ? 'PAGADA' : paid > 0 ? 'PAGO PARCIAL' : 'PENDIENTE';
-    const statusClass = pending <= 0 ? 'paid' : paid > 0 ? 'partial' : 'pending';
+    const status = isDocumentPaid(trip.payment_status, total, paid) ? 'PAGADA' : paid > 0 ? 'PAGO PARCIAL' : 'PENDIENTE';
+    const statusClass = status === 'PAGADA' ? 'paid' : paid > 0 ? 'partial' : 'pending';
     return `
       <section class="invoice-card">
         <div class="invoice-head">
@@ -15581,6 +15589,23 @@ try{return await this.flushing}catch(error){console.warn('Sincronizacion por reg
     }
 
     async function printDirectTripPaymentReceipt(trip, amount, method, notes) {
+      const mode = getEffectivePrinterType();
+      if (TripReceipt.isThermal(mode)) {
+        const payment = { amount, method, notes, date: trip.payments?.at(-1)?.date || new Date().toISOString() };
+        try {
+          if (isBluetoothPrinterSelected()) {
+            await BluetoothPrinter.writeBytes(await TripReceipt.bluetoothBytes(trip, payment));
+            showToast('Factura de viaje enviada a la impresora térmica', 'success');
+          } else {
+            await TripReceipt.pdf(trip, mode, payment);
+            showToast('Factura térmica de viaje descargada', 'success');
+          }
+        } catch (error) {
+          console.error('No se pudo imprimir la factura de viaje', error);
+          showToast('No se pudo imprimir la factura de viaje. Puedes volver a imprimirla desde Viaje Directo.', 'error');
+        }
+        return;
+      }
       const printerType = isBluetoothPrinterSelected() ? 'standard' : getEffectivePrinterType();
 
       if (isBluetoothPrinterSelected()) {
@@ -16275,7 +16300,7 @@ try{return await this.flushing}catch(error){console.warn('Sincronizacion por reg
         const tripTotal = toFiniteNumber(trip.trip_amount, 0);
         const paid = Math.min(toFiniteNumber(trip.amount_paid, 0), tripTotal);
         const pending = Math.max(0, tripTotal - paid);
-        const status = trip.payment_status === 'pagado' || pending <= 0
+        const status = isDocumentPaid(trip.payment_status, tripTotal, paid)
           ? 'PAGADO'
           : paid > 0 ? 'PAGO PARCIAL' : 'PENDIENTE';
         const details = [
@@ -16620,6 +16645,10 @@ try{return await this.flushing}catch(error){console.warn('Sincronizacion por reg
     }
 
     function generateDirectTripPaymentPDF(trip, amount, method, notes) {
+      const mode = getEffectivePrinterType();
+      if (TripReceipt.isThermal(mode)) return TripReceipt.pdf(trip, mode, {
+        amount, method, notes, date: trip.payments?.at(-1)?.date || new Date().toISOString()
+      });
       const { jsPDF } = window.jspdf;
       const remaining = (trip.trip_amount || 0) - (trip.amount_paid || 0);
       const isFullyPaid = remaining <= 0;
